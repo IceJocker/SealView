@@ -7,7 +7,7 @@ New-Item -Force -ItemType Directory build,release | Out-Null
 & $Python -m PyInstaller --noconfirm --clean --windowed --onedir --log-level WARN `
     --name SealView --icon (Resolve-Path GovReader/SealView.ico).Path --specpath build --workpath build/work --distpath build/dist `
     --add-data '../GovReader/SealView.ico:.' --add-data '../GovReader/CCAIndia2022*.cer:.' `
-    --add-data '../GovReader/issuers:issuers' --collect-all tkinterdnd2 --collect-data pyhanko `
+    --add-data '../GovReader/issuers:issuers' --add-data '../GovReader/CCAIndia*.crl:.' --collect-all tkinterdnd2 --collect-data pyhanko `
     --collect-data pyhanko_certvalidator --collect-data tzdata --collect-all pypdfium2_raw `
     --hidden-import win32timezone --hidden-import PIL.ImageWin GovReader/reader.py
 if ($LASTEXITCODE) { throw 'Application build failed' }

@@ -10,9 +10,9 @@ Use the status bar above the page to check the result and signer. After successf
 
 The green tick means the latest regular PDF signature covers the entire file and passed offline checks against bundled CCA India roots or eligible roots in Windows. SealView uses pyHanko for validation and Windows certificate stores for additional certificates. It checks certificate purposes and the Windows Disallowed store. Compare the displayed signer with the expected issuer. Anyone with a suitable trusted signing certificate can sign a PDF. A tick alone does not establish government approval or the accuracy of the contents.
 
-SealView does not contact UIDAI, verify QR codes, confirm identity, check live revocation, or verify whether an Aadhaar number is active. Missing intermediate certificates, expired certificates, unsupported files and scans can all result in no tick. Do not infer fraud from a missing tick.
+SealView does not contact UIDAI, verify QR codes, confirm identity or verify whether an Aadhaar number is active. Missing intermediate certificates, expired certificates, unsupported files and scans can all result in no tick. Do not infer fraud from a missing tick.
 
-Trust material: [CCA India root certificates](https://cca.gov.in/root_certificate.html) (2022 and 2022 SPL) and [CA certificates](https://cca.gov.in/ca_certificates.html) under those roots. The app does not update certificates automatically.
+Trust material: [CCA India root certificates](https://cca.gov.in/root_certificate.html) (2022 and 2022 SPL) and [CA certificates](https://cca.gov.in/ca_certificates.html) under those roots. The **Updates** control shows the last CCA refresh. New issuer certificates, signed lists and GitHub release information are checked automatically. Supported signer lists are retrieved on demand after trust validation. Turn off automatic checks to use local data only. See [scope and privacy](../docs/VERIFICATION.md).
 
 To reinstall dependencies on Windows with Python 3.12, run in this folder:
 

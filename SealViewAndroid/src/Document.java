@@ -12,6 +12,7 @@ import com.tom_roush.pdfbox.pdmodel.interactive.form.PDAcroForm;
 import java.io.*;
 import java.security.cert.*;
 import java.util.*;
+import java.util.concurrent.*;
 
 /** All rendering, export and close calls run on the same worker thread. */
 final class Document implements Closeable {
@@ -28,18 +29,20 @@ final class Document implements Closeable {
         }
     }
 
-    Document(Context context, byte[] bytes, String name, String password) throws Exception {
+    Document(Context context, byte[] bytes, String name, String password, Future<?> refresh) throws Exception {
         original=bytes;
         this.name=name;
         File file=File.createTempFile("preview-", ".pdf",context.getCacheDir());
         try {
             try (PDDocument doc=PDDocument.load(bytes,password)) {
                 printable=doc.getCurrentAccessPermission().canPrint();
-                List<X509Certificate> issuers=new ArrayList<>();
-                for (String path:context.getAssets().list("issuers")) issuers.add(cert(context,"issuers/"+path));
-                List<X509Certificate> roots=Arrays.asList(cert(context,"CCAIndia2022.cer"),
-                    cert(context,"CCAIndia2022SPL.cer"));
-                check=SignatureCheck.inspect(doc,bytes,roots,issuers,IssuerLists.read(context));
+                boolean online=context.getSharedPreferences("updates",0).getBoolean("auto",true);
+                if (online && refresh!=null && !doc.getSignatureDictionaries().isEmpty()) {
+                    try { refresh.get(8,TimeUnit.SECONDS); }
+                    catch (ExecutionException | TimeoutException ignored) { /* use cached issuers */ }
+                }
+                IssuerLists cache=IssuerLists.open(context);
+                check=SignatureCheck.inspect(doc,bytes,cache.roots,cache.issuers(),cache.read(),cache,online);
                 boolean changed=Appearance.apply(doc,check);
                 PDAcroForm form=doc.getDocumentCatalog().getAcroForm(null);
                 boolean hasFields=form!=null && !form.getFields().isEmpty();

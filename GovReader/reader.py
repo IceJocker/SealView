@@ -2,6 +2,7 @@ import ctypes as ct
 from io import BytesIO
 import sys
 import webbrowser
+from concurrent.futures import ThreadPoolExecutor, wait
 import tkinter as tk
 from pathlib import Path
 from tkinter import filedialog, messagebox, simpledialog, ttk
@@ -14,7 +15,8 @@ from PIL import Image, ImageDraw, ImageTk, ImageWin
 from reportlab.pdfgen.canvas import Canvas
 from reportlab.lib.utils import ImageReader
 
-from check import verify
+from check import verify, cca_roots, cca_issuers
+import updates
 from appearance import SHADOW, TICK, TICK_GREEN, preview_bytes
 
 NAVY = '#152b42'
@@ -98,6 +100,11 @@ class Reader(TkinterDnD.Tk):
         self.minsize(850, 500)
         self.option_add('*Font', '{Segoe UI} 10')
         self.doc = self.pending = None
+        self.pool = ThreadPoolExecutor(max_workers=2)
+        self.refreshing = False
+        self.update_future = None
+        self.online = tk.BooleanVar(value=updates.read('offline') != b'1')
+        self.notified = ''
         top = tk.Frame(self, bg=NAVY, padx=16)
         top.pack(fill='x')
         tk.Label(top, text='SealView', font=('Segoe UI', 15, 'bold'),
@@ -129,8 +136,9 @@ class Reader(TkinterDnD.Tk):
         credit.pack(side='right')
         for event in ('<Button-1>', '<Return>'):
             credit.bind(event, lambda _: webbrowser.open('https://github.com/IceJocker'))
-        tk.Label(footer, text='Offline check   •   Confirm the signer matches the expected issuer   •   No live revocation check',
-                 fg='#40566b', bg='white', pady=7).pack(side='left')
+        self.feed = tk.Button(footer, text='Updates', command=self.update_options,
+                              fg=TEAL, bg='white', relief='flat', cursor='hand2', pady=7)
+        self.feed.pack(side='left')
         self.canvas = c = tk.Canvas(self, bg=PAPER, highlightthickness=0)
         for orient, view in [('vertical', c.yview), ('horizontal', c.xview)]:
             bar = ttk.Scrollbar(self, orient=orient, command=view)
@@ -148,6 +156,65 @@ class Reader(TkinterDnD.Tk):
         self.drop_target_register(DND_FILES)
         self.dnd_bind('<<Drop>>', self.drop_pdf)
         self.clear()
+        self.after(10,self.monitor)
+        self.protocol('WM_DELETE_WINDOW',self.exit_app)
+
+    def exit_app(self):
+        self.pool.shutdown(wait=False,cancel_futures=True)
+        self.destroy()
+
+    def monitor(self):
+        self.refresh()
+        self.after(3600000,self.monitor)
+
+    def update_options(self):
+        d=tk.Toplevel(self, padx=18, pady=16)
+        d.title('SealView '+updates.VERSION)
+        d.transient(self)
+        d.grab_set()
+        tk.Label(d, text=updates.summary(cca_roots()),font=('Segoe UI',10,'bold')).pack(anchor='w')
+        tk.Label(d,wraplength=440,justify='left',text=(
+            'Daily checks for CCA India certificates, revocation lists and new releases on GitHub. '
+            'For trusted signatures, SealView can request the issuer’s public revocation list. '
+            'No PDF or password is uploaded. Reopen documents after updating.')).pack(pady=12)
+        def toggle():
+            updates.write('offline',b'0' if self.online.get() else b'1')
+            self.refresh()
+        tk.Checkbutton(d,text='Automatic updates and online revocation checks',
+                       variable=self.online, command=toggle).pack(anchor='w')
+        button(d,'Check now',lambda:(d.destroy(),self.refresh(True)),TEAL)
+        button(d,'GitHub releases',lambda:webbrowser.open(updates.LATEST))
+        button(d,'Close',d.destroy)
+
+    def refresh(self,force=False):
+        if self.refreshing:
+            return
+        roots=cca_roots()
+        def finish(errors):
+            self.refreshing=False
+            tag=updates.release()
+            note=('  ·  '+tag+' available') if tag else ('  ·  Refresh incomplete' if errors else '')
+            self.feed.config(text='Updates  |  '+updates.summary(roots)+note)
+            if tag and tag!=self.notified:
+                self.notified=tag
+                if messagebox.askyesno('SealView update',f'{tag} is available. Open the GitHub release page?'):
+                    webbrowser.open(updates.LATEST)
+            elif force:
+                messagebox.showinfo('Updates',('Could not refresh: '+', '.join(errors)+'. Cached data retained.'
+                    if errors else 'Checks complete. Reopen any signed PDF to use the refreshed data.'))
+        if not force and not self.online.get():
+            finish([])
+            return
+        self.refreshing=True
+        self.feed.config(text='Checking for updates…')
+        future=self.pool.submit(lambda:updates.refresh(roots,cca_issuers(roots),force))
+        self.update_future=future
+        def done():
+            if not future.done():
+                self.after(150,done)
+                return
+            finish(['update service'] if future.exception() else future.result())
+        done()
 
     def drop_pdf(self, event):
         files = self.tk.splitlist(event.data)
@@ -204,11 +271,33 @@ class Reader(TkinterDnD.Tk):
         self.clear()
         self.doc = doc
         self.original = data
-        self.save_button.config(state='normal')
         self.source = Path(path).resolve()
         self.title(f'SealView  •  {self.source.name}')
         printable = bool(pdf.raw.FPDF_GetDocPermissions(doc) & 4)
-        ok, name, detail = verify(data, password)
+        self.status.config(text='Checking signature and revocation information…')
+        self.controls[-1].config(state='normal')
+        self.turn(0)
+        online=self.online.get()
+        refresh=self.update_future if online and pdf.raw.FPDF_GetSignatureCount(doc)>0 else None
+        def inspect():
+            # Give an in-progress startup refresh time to install the new issuer.
+            if refresh is not None:
+                wait([refresh],timeout=8)
+            return verify(data,password,online)
+        future=self.pool.submit(inspect)
+        def done():
+            if self.doc is not doc:
+                return
+            if not future.done():
+                self.after(80,done)
+                return
+            result=(False,'Verification unavailable','Could not complete this check.') if future.exception() else future.result()
+            self.apply_result(doc,data,password,printable,result)
+        done()
+
+    def apply_result(self,doc,data,password,printable,result):
+        ok, name, detail = result
+        self.save_button.config(state='normal')
         if ok:
             try:
                 preview = preview_bytes(data, password)

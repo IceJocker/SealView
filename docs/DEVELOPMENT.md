@@ -9,7 +9,8 @@ Install Python 3.12 x64 with Tcl/Tk and the Python launcher. In PowerShell, from
 ```powershell
 py -3.12 -m venv GovReader\.venv
 GovReader\.venv\Scripts\python.exe -m pip install -r GovReader\requirements.txt
-GovReader\.venv\Scripts\python.exe GovReader\test_reader.py
+GovReader\.venv\Scripts\python.exe -m unittest discover -s GovReader
+GovReader\.venv\Scripts\python.exe packaging\test_window.py
 GovReader\.venv\Scripts\python.exe GovReader\reader.py
 ```
 
@@ -31,10 +32,11 @@ Run the following on Windows with `curl.exe` and `tar.exe` available. Review the
 ```powershell
 .\SealViewAndroid\setup.ps1
 .\SealViewAndroid\test.ps1
+.\SealViewAndroid\test.ps1 -Live
 .\SealViewAndroid\build.ps1
 ```
 
-Run each command from the repository root. The scripts fetch pinned tool and library archives, test the signature logic on a JVM and build `SealViewAndroid\SealView.apk`. The fixture generator reuses the Windows Python environment. For tool paths, dependencies and signing details see the [Android developer notes](../SealViewAndroid/README.md).
+Run each command from the repository root. The scripts fetch pinned tool and library archives, test the signature logic on a JVM and build `SealViewAndroid\SealView.apk`. The fixture generator reuses the Windows Python environment. `-Live` additionally contacts the CCA India and GitHub endpoints and checks whether a missing issuer can be retrieved. It requires internet access and valid public lists. All test authorities, keys and simulated CRLs stay outside the releases. For tool paths, dependencies and signing details see the [Android developer notes](../SealViewAndroid/README.md).
 
 The first build generates an Android signing key in `%LOCALAPPDATA%\SealViewSigning` and protects its random password with Windows DPAPI. Keep a secure backup and retain access to the Windows account. Your build will have a different certificate from the published APK. Never upload keys or password files.
 

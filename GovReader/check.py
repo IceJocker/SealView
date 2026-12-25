@@ -4,6 +4,9 @@ from io import BytesIO
 from pathlib import Path
 import ssl
 import unicodedata
+from cryptography import x509
+from cryptography.hazmat.primitives.serialization import Encoding
+import updates
 
 from asn1crypto.x509 import Certificate
 from pyhanko.keys import load_cert_from_pemder
@@ -43,14 +46,25 @@ def windows_certs(store):
             continue
 
 
-def context():
+def cca_roots():
     roots = []
     for name, digest in ROOTS.items():
         path = HERE / name
         if sha256(path.read_bytes()).hexdigest() != digest:
             raise ValueError('Unexpected trust anchor')
         roots.append(load_cert_from_pemder(str(path)))
-    issuers = [load_cert_from_pemder(str(p)) for p in (HERE / 'issuers').glob('*.cer')]
+    return [x509.load_der_x509_certificate(c.dump()) for c in roots]
+
+
+def cca_issuers(roots):
+    return [x509.load_der_x509_certificate(load_cert_from_pemder(str(p)).dump())
+            for p in (HERE / 'issuers').glob('*.cer')] + list(updates.cached_cas(roots))
+
+
+def context():
+    pinned = cca_roots()
+    roots = [Certificate.load(c.public_bytes(Encoding.DER)) for c in pinned]
+    issuers = [Certificate.load(c.public_bytes(Encoding.DER)) for c in cca_issuers(pinned)]
     roots.extend(windows_certs('ROOT'))
     issuers.extend(windows_certs('CA'))
     return ValidationContext(trust_roots=roots, other_certs=issuers,
@@ -70,7 +84,7 @@ def signer_name(cert):
     return ' / '.join(parts)[:120] or f'Certificate serial {cert.serial_number:X}'
 
 
-def verify(data, password):
+def verify(data, password, online=False):
     try:
         reader = PdfFileReader(BytesIO(data))
         if reader.encrypted and reader.decrypt(password or '').status == AuthStatus.FAILED:
@@ -101,13 +115,18 @@ def verify(data, password):
                 return False, 'Unsupported signature', 'The signature algorithm does not meet current security requirements.'
             return False, 'Unverified signer', reason.replace('_', ' ').capitalize() or 'Certificate validation failed.'
         blocked = {der for der, _, _ in ssl.enum_certificates('Disallowed')}
+        chain = []
         for cert in status.validation_path.iter_certs(include_root=True):
+            chain.append(x509.load_der_x509_certificate(cert.dump()))
             if cert.dump() in blocked:
                 return False, 'Untrusted certificate', 'Windows explicitly blocks a certificate in the signing chain.'
             purposes = cert.extended_key_usage_value
             if purposes is not None and not any(oid.dotted in DOCUMENT_USES for oid in purposes):
                 return False, 'Certificate purpose mismatch', 'The certificate does not permit document signing.'
+        allowed, revocation = updates.revocation(chain, cca_roots(), online)
+        if not allowed:
+            return False, revocation, 'A signed revocation list blocks this certificate chain.'
         title = 'Latest signature verified' if len(signatures) > 1 else 'Signature verified'
-        return True, title, 'Signer: '+signer_name(sig.signer_cert)
+        return True, title+' · '+revocation, 'Signer: '+signer_name(sig.signer_cert)
     except Exception as exc:
         return False, 'Verification unavailable', f'Could not validate the PDF or certificate ({type(exc).__name__}).'

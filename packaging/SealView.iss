@@ -1,7 +1,7 @@
 [Setup]
 AppId={{8EB1658F-B52B-49EF-941F-B432B817F36A}
 AppName=SealView
-AppVersion=1.0.0
+AppVersion=1.1.0
 AppPublisher=IceJocker
 AppPublisherURL=https://github.com/IceJocker
 AppSupportURL=https://github.com/IceJocker/SealView/issues
@@ -18,7 +18,7 @@ WizardStyle=modern
 Compression=lzma2
 SolidCompression=yes
 OutputDir=..\release
-OutputBaseFilename=SealView-v1.0.0-Windows-x64-Setup
+OutputBaseFilename=SealView-v1.1.0-Windows-x64-Setup
 
 [Tasks]
 Name: "desktopicon"; Description: "Create a desktop shortcut"

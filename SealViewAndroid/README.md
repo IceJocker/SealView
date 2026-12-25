@@ -11,7 +11,7 @@ Copy `SealView.apk` to a phone running Android 8 or newer. Tap the APK in Files 
 
 This Android edition checks a detached PDF signature covering the complete file, using SHA-256/384/512, CMS signature verification, certificate usage and current PKIX trust to the bundled CCA India 2022 roots. It loads the issuer certificates included in the app. It checks cached CCA issuer revocations. Review the issuer and signer yourself. The app does not query UIDAI, validate Aadhaar numbers, verify QR codes, use Windows trust settings, or perform historical timestamp validation or the full desktop pyHanko policy checks. Offline or stale lists may miss revocations. Some genuine documents may show as unverified.
 
-**Update issuer lists** appears when no PDF is open. After confirmation, the app retrieves the two public CCA India root CRLs from `https://cca.gov.in/rw/resources/` and verifies the lists' signatures, issuer and dates before storing them privately. The bundled lists are dated 9 December 2026 and specify 15 January 2027 for the next update. These lists cover issuer certificates. Individual signers' revocations are not checked live. No PDF, signer details or password are sent to the update service.
+**Updates** appears when no PDF is open. By default the app checks CCA India certificate directories, signed lists and GitHub releases daily while in use. It requests supported public signer revocation lists when opening trusted signatures. No PDF or password is uploaded. **Revocation incomplete** warns that at least one current list could not be checked. Use **Updates** to turn off automatic network access or run a one-time refresh. See [scope and privacy](../docs/VERIFICATION.md).
 
 ## Build and test
 

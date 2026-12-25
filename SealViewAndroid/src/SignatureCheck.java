@@ -16,7 +16,7 @@ import org.bouncycastle.cms.*;
 import org.bouncycastle.cms.jcajce.JcaSimpleSignerInfoVerifierBuilder;
 import org.bouncycastle.jce.provider.BouncyCastleProvider;
 
-/** Offline check of the original file, before any display transformations. */
+/** Check the original bytes before any display transformations. */
 final class SignatureCheck {
     final PDSignature verified;
     final String message;
@@ -54,6 +54,11 @@ final class SignatureCheck {
 
     static SignatureCheck inspect(PDDocument doc, byte[] data, Collection<X509Certificate> roots,
                                   Collection<X509Certificate> issuers, List<X509CRL> lists) {
+        return inspect(doc,data,roots,issuers,lists,null,false);
+    }
+    static SignatureCheck inspect(PDDocument doc, byte[] data, Collection<X509Certificate> roots,
+                                  Collection<X509Certificate> issuers, List<X509CRL> lists,
+                                  IssuerLists cache,boolean online) {
         try {
             List<PDSignature> signatures = doc.getSignatureDictionaries();
             if (signatures.isEmpty()) return failed("Unsigned PDF · No embedded digital signature");
@@ -115,20 +120,29 @@ final class SignatureCheck {
             PKIXBuilderParameters options = new PKIXBuilderParameters(anchors,target);
             options.setRevocationEnabled(false);
             options.addCertStore(CertStore.getInstance("Collection",new CollectionCertStoreParameters(chain)));
-            CertPathBuilderResult result = CertPathBuilder.getInstance("PKIX").build(options);
-            for (java.security.cert.Certificate item : result.getCertPath().getCertificates()) {
-                X509Certificate c = (X509Certificate)item;
-                for (X509CRL list:lists) {
-                    if (list.getIssuerX500Principal().equals(c.getIssuerX500Principal()) && list.isRevoked(c))
-                        return failed("Unverified · CCA India has revoked a certificate in this chain");
-                }
+            PKIXCertPathBuilderResult result = (PKIXCertPathBuilderResult) CertPathBuilder.getInstance("PKIX").build(options);
+            X509Certificate parent=result.getTrustAnchor().getTrustedCert();
+            List<? extends java.security.cert.Certificate> path=result.getCertPath().getCertificates();
+            boolean missing=false;
+            for (int i=path.size()-1;i>=0;i--) {
+                X509Certificate c = (X509Certificate)path.get(i);
                 String alg = c.getSigAlgName().toUpperCase(Locale.ROOT).replace("-","");
                 if (!suitable(c) || alg.contains("SHA1") || alg.contains("MD5"))
                     return failed("Unverified · Certificate policy check failed");
+                X509CRL list=null;
+                if (i==path.size()-1) {
+                    for (X509CRL candidate:lists)
+                        if (candidate.getIssuerX500Principal().equals(parent.getSubjectX500Principal()))
+                            list=candidate;
+                } else if (cache!=null) list=cache.signerList(c,parent,online);
+                if (list!=null && list.isRevoked(c))
+                    return failed("Unverified · Certificate revoked");
+                if (list==null || !list.getNextUpdate().after(new Date())) missing=true;
+                parent=c;
             }
             String name = leaf.getSubjectX500Principal().getName().replaceAll("\\p{C}","");
             return new SignatureCheck(sig, (signatures.size()>1 ? "Latest signature verified" : "Signature verified")
-                + " · " + name);
+                + (missing ? " · Revocation incomplete" : " · Checked against current lists") + "\n" + name);
         } catch (CertificateExpiredException e) {
             return failed("Unverified · Certificate expired");
         } catch (CertificateNotYetValidException e) {

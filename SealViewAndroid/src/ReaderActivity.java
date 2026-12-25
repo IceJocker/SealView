@@ -19,6 +19,18 @@ import java.util.concurrent.*;
 public final class ReaderActivity extends Activity {
     private static final int OPEN=1,SAVE=2,NAVY=0xff152b42,TEAL=0xff00756b;
     private final ExecutorService worker=Executors.newSingleThreadExecutor();
+    private final ExecutorService updates=Executors.newSingleThreadExecutor();
+    private volatile Future<?> refreshTask;
+    private final Handler timer=new Handler(Looper.getMainLooper());
+    private boolean checking;
+    private String release="",notified="",summary="Checking stored lists…";
+    private long lastAttempt;
+    private final Runnable periodic=new Runnable() {
+        public void run() {
+            if (SystemClock.elapsedRealtime()-lastAttempt>=3600000 || lastAttempt==0) refresh(false);
+            timer.postDelayed(this,3600000);
+        }
+    };
     private Document doc;
     private PageView view;
     private TextView status, counter;
@@ -55,7 +67,7 @@ public final class ReaderActivity extends Activity {
         boolean ready=doc!=null && !busy;
         enabled(open,!busy); enabled(close,ready); enabled(save,ready);
         update.setVisibility(doc==null ? View.VISIBLE : View.GONE);
-        enabled(update,!busy);
+        enabled(update,!busy && !checking);
         enabled(print,ready && doc.printable);
         enabled(prev,ready && page>0); enabled(next,ready && page+1<doc.count);
         counter.setText(busy ? "…" : doc==null ? "– / –" : (page+1)+" / "+doc.count);
@@ -84,17 +96,17 @@ public final class ReaderActivity extends Activity {
         save=button(top,"Save",this::saveOptions);
         print=button(top,"Print",this::printOptions);
         close=button(top,"Close",this::clear);
-        status=label("",14); status.setMaxLines(2); status.setGravity(Gravity.CENTER_VERTICAL);
+        status=label("",14); status.setMaxLines(3); status.setGravity(Gravity.CENTER_VERTICAL);
         status.setPadding(dp(12),dp(9),dp(12),dp(9)); status.setCompoundDrawablePadding(dp(8));
         status.setOnClickListener(v->new AlertDialog.Builder(this).setTitle(doc==null?"SealView":doc.name)
-            .setMessage(status.getText()+"\n\nOffline check of the latest PDF signature against CCA India. "
-                +"Confirm the signer is the expected issuer. No live revocation or Aadhaar status check.")
+            .setMessage(status.getText()+"\n\n"+summary+"\n\nConfirm the signer is the expected issuer. "
+                +"Revocation incomplete means at least one current list was unavailable. No Aadhaar database check.")
             .setPositiveButton("OK",null).show());
         root.addView(status,-1,-2);
         view=new PageView(this,this::turn);
         root.addView(view,new LinearLayout.LayoutParams(-1,0,1));
         update=new Button(this);
-        update.setText("Update issuer lists"); update.setAllCaps(false);
+        update.setText("Updates"); update.setAllCaps(false); update.setTextSize(13);
         update.setTextColor(Color.WHITE); update.setBackgroundColor(TEAL);
         update.setOnClickListener(v->updateLists());
         root.addView(update,-1,dp(48));
@@ -105,7 +117,7 @@ public final class ReaderActivity extends Activity {
         button(bottom,"−",()->view.zoom(.8f)).setContentDescription("Zoom out");
         button(bottom,"Fit",()->view.zoom(0));
         button(bottom,"+",()->view.zoom(1.25f)).setContentDescription("Zoom in");
-        TextView footer=label("Offline check  •  No live revocation or Aadhaar status check",11);
+        TextView footer=label("Tap the signature status for details  •  No Aadhaar database check",11);
         footer.setBackgroundColor(Color.WHITE); footer.setTextColor(NAVY);
         footer.setPadding(0,dp(6),0,dp(6)); root.addView(footer,-1,-2);
         TextView credit=label("Created by IceJocker",13);
@@ -128,24 +140,67 @@ public final class ReaderActivity extends Activity {
         });
         setContentView(root);
         controls(false);
+        refresh(false);
         Intent intent=getIntent();
         if (Intent.ACTION_VIEW.equals(intent.getAction())) read(intent.getData(),null);
         if (Intent.ACTION_SEND.equals(intent.getAction())) read(intent.getParcelableExtra(Intent.EXTRA_STREAM),null);
     }
     private void updateLists() {
-        new AlertDialog.Builder(this).setTitle("Connect to CCA India?")
-            .setMessage("Download two signed lists of revoked issuing authorities from cca.gov.in. "
-                +"No PDF, password or signer details are sent. This does not check individual signer revocation.")
-            .setNegativeButton("Cancel",null).setPositiveButton("Update",(d,i)->{
-                controls(true); status.setText("Checking signed issuer lists…");
-                worker.execute(()->{
-                    try {
-                        java.util.Date next=IssuerLists.update(this);
-                        String date=java.text.DateFormat.getDateInstance().format(next);
-                        runOnUiThread(()->{ controls(false); notice("Lists verified. Refresh by "+date); });
-                    } catch (Exception e) { fail("Could not refresh both lists. Offline checks remain available."); }
+        SharedPreferences prefs=getSharedPreferences("updates",0);
+        CheckBox auto=new CheckBox(this);
+        auto.setText("Automatic updates and online revocation checks");
+        auto.setChecked(prefs.getBoolean("auto",true));
+        auto.setOnCheckedChangeListener((b,on)->prefs.edit().putBoolean("auto",on).apply());
+        new AlertDialog.Builder(this).setTitle("SealView "+IssuerLists.VERSION)
+            .setMessage(summary+"\n\nDaily checks for CCA India certificates, lists and GitHub releases. "
+                +"Trusted signers’ public revocation lists may be requested. PDFs and passwords stay on your device.")
+            .setView(auto).setNegativeButton("Close",null)
+            .setNeutralButton("Releases",(d,i)->showRelease())
+            .setPositiveButton("Check now",(d,i)->refresh(true)).show();
+    }
+    private void showRelease() {
+        try { startActivity(new Intent(Intent.ACTION_VIEW,Uri.parse(IssuerLists.RELEASES))); }
+        catch (ActivityNotFoundException e) { notice(IssuerLists.RELEASES); }
+    }
+    private void refresh(boolean force) {
+        if (checking) return;
+        checking=true;
+        lastAttempt=SystemClock.elapsedRealtime();
+        enabled(update,false); update.setText("Checking updates…");
+        boolean online=force || getSharedPreferences("updates",0).getBoolean("auto",true);
+        refreshTask=updates.submit(()->{
+            try {
+                IssuerLists cache=IssuerLists.open(this);
+                String failed=online ? cache.refresh(force) : "";
+                String tag=cache.release(), info=cache.summary();
+                runOnUiThread(()->{
+                    if (isDestroyed() || isFinishing()) return;
+                    checking=false; release=tag; summary=info;
+                    String prefix=release.isEmpty()?"Updates":release+" available";
+                    update.setText(prefix+" · "+info+(failed.isEmpty()?"":"\nRefresh incomplete"));
+                    enabled(update,!busy);
+                    if (force) notice(failed.isEmpty()?"Update checks complete":"Could not refresh: "+failed);
+                    if (!tag.isEmpty() && !tag.equals(notified) && !busy && hasWindowFocus()) {
+                        notified=tag;
+                        new AlertDialog.Builder(this).setTitle("SealView "+tag+" available")
+                            .setMessage("Open the GitHub release page?")
+                            .setNegativeButton("Later",null).setPositiveButton("Open",(d,i)->showRelease()).show();
+                    }
                 });
-            }).show();
+            } catch (Exception e) {
+                runOnUiThread(()->{
+                    checking=false; enabled(update,!busy); update.setText("Updates unavailable · Retry");
+                });
+            }
+        });
+    }
+    protected void onResume() {
+        super.onResume();
+        timer.post(periodic);
+    }
+    protected void onPause() {
+        timer.removeCallbacks(periodic);
+        super.onPause();
     }
     private void clear() {
         Document old=doc;
@@ -153,6 +208,7 @@ public final class ReaderActivity extends Activity {
         if (old!=null) worker.execute(old::close);
     }
     protected void onDestroy() {
+        updates.shutdownNow();
         if (doc!=null) worker.execute(doc::close);
         worker.shutdown();
         super.onDestroy();
@@ -189,7 +245,7 @@ public final class ReaderActivity extends Activity {
     }
     private void load(Uri uri,byte[] bytes,String name,String password) {
         try {
-            Document opened=new Document(this,bytes,name,password);
+            Document opened=new Document(this,bytes,name,password,refreshTask);
             runOnUiThread(()->{
                 if (isDestroyed() || isFinishing()) { opened.close(); return; }
                 clear(); doc=opened; source=uri;
