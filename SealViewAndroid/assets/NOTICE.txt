@@ -1,0 +1,6 @@
+SealView for Android
+Includes PdfBox-Android 2.0.27.0 (Tom Roush), based on Apache PDFBox
+and FontBox from the Apache Software Foundation. Apache License 2.0.
+Bouncy Castle 1.87: see BouncyCastle.txt.
+Public CCA India trust material: https://cca.gov.in/root_certificate.html
+and https://cca.gov.in/ca_certificates.html.
